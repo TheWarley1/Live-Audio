@@ -4,22 +4,24 @@ import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.liveaudio.audio.AudioRecorder
+import com.example.liveaudio.audio.SharedAudioManager
+import com.example.liveaudio.audio.WavFileWriter
 import com.example.liveaudio.data.AppDatabase
 import com.example.liveaudio.data.TranscriptionEntity
 import com.example.liveaudio.data.TranscriptionRepository
 import com.example.liveaudio.data.TranscriptionSource
 import com.example.liveaudio.keywords.KeywordTracker
+import com.example.liveaudio.transcription.AssemblyAIService
 import com.example.liveaudio.transcription.TranscriptionResult
-import com.example.liveaudio.transcription.TranscriptionService  // ← This one
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.io.File
 
 class LiveAudioViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val audioRecorder = AudioRecorder(application)
-    private val transcriptionService = TranscriptionService(application)  // Use Android's built-in
+    private val sharedAudioManager = SharedAudioManager()
+    private val assemblyAIService = AssemblyAIService()
+    private var wavFileWriter: WavFileWriter? = null
     private val repository: TranscriptionRepository
 
     private val defaultKeywords = listOf("design", "theme", "refactor", "tailwind")
@@ -75,16 +77,29 @@ class LiveAudioViewModel(application: Application) : AndroidViewModel(applicatio
                 "tailwind" to 0
             )
 
-            // Start transcription
+            // Start transcription and audio recording simultaneously
             startTranscription()
 
-            // Start audio recording
-            val result = audioRecorder.startRecording()
-            result.onSuccess { file ->
-                currentRecordingFile = file
+            try {
+                // Determine output file
+                val timestamp = System.currentTimeMillis()
+                val cacheDir = getApplication<Application>().cacheDir
+                currentRecordingFile = File(cacheDir, "recording_$timestamp.wav")
+
+                wavFileWriter = WavFileWriter(currentRecordingFile!!)
+                
+                // Start tracking audio via flow to save
+                wavFileWriter?.startWriting(
+                    audioFlow = sharedAudioManager.audioFlow,
+                    sampleRate = sharedAudioManager.sampleRate,
+                    channels = 1, // Mono
+                    bitRate = sharedAudioManager.sampleRate * 16 / 8
+                )
+
+                sharedAudioManager.startRecording()
                 _isRecording.value = true
-                Log.d("LiveAudioViewModel", "Recording started")
-            }.onFailure { error ->
+                Log.d("LiveAudioViewModel", "Recording started (WAV + Stream)")
+            } catch (error: Exception) {
                 _errorMessage.value = "Failed to start recording: ${error.message}"
                 Log.e("LiveAudioViewModel", "Recording failed: ${error.message}")
             }
@@ -95,9 +110,16 @@ class LiveAudioViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             Log.d("LiveAudioViewModel", "Stopping recording...")
 
-            transcriptionService.stopTranscription()  // Changed from stopRealtimeTranscription
+            assemblyAIService.stopRealtimeTranscription()
+            sharedAudioManager.stopRecording()
 
-            val recordedFile = audioRecorder.stopRecording()
+            val recordedFile = wavFileWriter?.stopWriting(
+                sampleRate = sharedAudioManager.sampleRate,
+                channels = 1, // Mono
+                bitRate = sharedAudioManager.sampleRate * 16 / 8
+            )
+            wavFileWriter = null
+
             _isRecording.value = false
 
             if (transcriptBuilder.isNotEmpty() && recordedFile != null) {
@@ -113,9 +135,9 @@ class LiveAudioViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun startTranscription() {
         viewModelScope.launch {
-            Log.d("LiveAudioViewModel", "Starting transcription...")
+            Log.d("LiveAudioViewModel", "Starting AssemblyAI transcription...")
 
-            transcriptionService.startLiveTranscription()  // Changed method name
+            assemblyAIService.startRealtimeTranscription(sharedAudioManager.audioFlow)
                 .catch { error ->
                     _errorMessage.value = "Transcription error: ${error.message}"
                     Log.e("LiveAudioViewModel", "Transcription error: ${error.message}")
@@ -196,8 +218,8 @@ class LiveAudioViewModel(application: Application) : AndroidViewModel(applicatio
 
     override fun onCleared() {
         super.onCleared()
-        audioRecorder.release()
-        transcriptionService.stopTranscription()  // Changed from stopRealtimeTranscription
+        sharedAudioManager.stopRecording()
+        assemblyAIService.stopRealtimeTranscription()
         Log.d("LiveAudioViewModel", "ViewModel cleared")
     }
 }

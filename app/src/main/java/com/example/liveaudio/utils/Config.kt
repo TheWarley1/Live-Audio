@@ -1,5 +1,7 @@
 package com.example.liveaudio.utils
 
+import com.example.liveaudio.BuildConfig
+
 object Config {
-    const val ASSEMBLY_AI_API_KEY = "a17b178e846c4e33b68dc5b6411e6f3f"
+    val ASSEMBLY_AI_API_KEY = BuildConfig.ASSEMBLY_AI_API_KEY
 }

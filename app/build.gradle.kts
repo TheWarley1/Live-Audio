@@ -20,6 +20,14 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+
+        val localProperties = java.util.Properties()
+        val localPropertiesFile = rootProject.file("local.properties")
+        if (localPropertiesFile.exists()) {
+            localProperties.load(localPropertiesFile.inputStream())
+        }
+        val assemblyAiKey = localProperties.getProperty("ASSEMBLY_AI_API_KEY") ?: "\"\""
+        buildConfigField("String", "ASSEMBLY_AI_API_KEY", assemblyAiKey)
     }
 
     buildTypes {
@@ -44,6 +52,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     composeOptions {

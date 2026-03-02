@@ -39,14 +39,8 @@ class AssemblyAIService {
     }
 
     private var webSocket: WebSocket? = null
-    private var audioRecord: AudioRecord? = null
-    private var isRecording = false
-
     // Audio configuration
     private val sampleRate = 16000
-    private val channelConfig = AudioFormat.CHANNEL_IN_MONO
-    private val audioFormat = AudioFormat.ENCODING_PCM_16BIT
-    private val bufferSize = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
 
     init {
         Log.d("AssemblyAI-INIT", "================================")
@@ -57,7 +51,7 @@ class AssemblyAIService {
     /**
      * Real-time transcription for live recording using new Universal Streaming API
      */
-    fun startRealtimeTranscription(): Flow<TranscriptionResult> = callbackFlow {
+    fun startRealtimeTranscription(audioFlow: Flow<ByteArray>): Flow<TranscriptionResult> = callbackFlow {
         try {
             Log.d("AssemblyAI", "Starting real-time transcription...")
 
@@ -93,7 +87,7 @@ class AssemblyAIService {
 
                     // Start capturing and sending audio
                     try {
-                        startAudioCapture(webSocket)
+                        startAudioCapture(webSocket, audioFlow)
                     } catch (e: Exception) {
                         Log.e("AssemblyAI", "Audio capture error: ${e.message}", e)
                         trySend(TranscriptionResult.Error("Audio capture failed: ${e.message}"))
@@ -207,70 +201,36 @@ class AssemblyAIService {
         }
     }
 
-    private fun startAudioCapture(webSocket: WebSocket) {
-        isRecording = true
+    private fun startAudioCapture(webSocket: WebSocket, audioFlow: Flow<ByteArray>) {
+        // Start coroutine to continuously send audio from the flow
+        // The flow collector runs in the callback flow context
+        kotlinx.coroutines.GlobalScope.launch {
+            try {
+                Log.d("AssemblyAI", "Audio capture flow collection started")
+                audioFlow.collect { buffer ->
+                    if (buffer.isNotEmpty()) {
+                        // Encode audio to base64
+                        val base64Audio = Base64.encodeToString(buffer, 0, buffer.size, Base64.NO_WRAP)
 
-        try {
-            Log.d("AssemblyAI", "Initializing AudioRecord...")
+                        // Send to AssemblyAI
+                        val audioMessage = """{"audio_data":"$base64Audio"}"""
+                        val sent = webSocket.send(audioMessage)
 
-            audioRecord = AudioRecord(
-                MediaRecorder.AudioSource.MIC,
-                sampleRate,
-                channelConfig,
-                audioFormat,
-                bufferSize * 2
-            )
-
-            if (audioRecord?.state != AudioRecord.STATE_INITIALIZED) {
-                throw IllegalStateException("AudioRecord not initialized properly")
-            }
-
-            audioRecord?.startRecording()
-            Log.d("AssemblyAI", "AudioRecord started successfully")
-
-            // Start thread to continuously send audio
-            Thread {
-                val buffer = ByteArray(bufferSize)
-                Log.d("AssemblyAI", "Audio capture thread started, buffer size: $bufferSize")
-
-                try {
-                    while (isRecording && audioRecord?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                        val bytesRead = audioRecord?.read(buffer, 0, buffer.size) ?: 0
-
-                        if (bytesRead > 0) {
-                            // Encode audio to base64
-                            val base64Audio = Base64.encodeToString(buffer, 0, bytesRead, Base64.NO_WRAP)
-
-                            // Send to AssemblyAI
-                            val audioMessage = """{"audio_data":"$base64Audio"}"""
-                            val sent = webSocket.send(audioMessage)
-
-                            if (!sent) {
-                                Log.w("AssemblyAI", "Failed to send audio data")
-                            }
+                        if (!sent) {
+                            Log.w("AssemblyAI", "Failed to send audio data to websocket")
                         }
                     }
-                } catch (e: Exception) {
-                    Log.e("AssemblyAI", "Audio thread error: ${e.message}", e)
                 }
-
-                Log.d("AssemblyAI", "Audio capture thread stopped")
-            }.start()
-
-        } catch (e: Exception) {
-            Log.e("AssemblyAI", "Audio capture initialization error: ${e.message}", e)
-            isRecording = false
-            throw e
+            } catch (e: Exception) {
+                Log.e("AssemblyAI", "Audio flow collection error: ${e.message}", e)
+            } finally {
+                Log.d("AssemblyAI", "Audio capture flow stopped")
+            }
         }
     }
 
     fun stopRealtimeTranscription() {
         Log.d("AssemblyAI", "Stopping real-time transcription")
-        isRecording = false
-
-        audioRecord?.stop()
-        audioRecord?.release()
-        audioRecord = null
 
         webSocket?.send("""{"terminate_session":true}""")
         webSocket?.close(1000, "User stopped recording")
